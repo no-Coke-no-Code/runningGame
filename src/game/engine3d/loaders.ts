@@ -482,7 +482,7 @@ export async function loadModels(
       },
     ].filter((d) => USE_MERCEDES || d.kind !== "mercedes"); // 关闭开关时跳过 w201.glb 的加载
     const loadOne = async (d: (typeof defs)[number]) => {
-      const base = `/${d.folder}/`;
+      const base = `${import.meta.env.BASE_URL}${d.folder}/`;
       let obj: THREE.Object3D;
       if (d.glb) {
         // GLB 单文件（模型+材质+贴图打包），路径大小写仍需精确匹配
@@ -663,7 +663,7 @@ export async function loadModels(
         "three/examples/jsm/loaders/GLTFLoader.js"
       );
       const gltf = await new GLTFLoader()
-        .setPath("/models/shared/character/")
+        .setPath(`${import.meta.env.BASE_URL}models/shared/character/`)
         .loadAsync("character.glb");
       const root = gltf.scene;
       root.updateMatrixWorld(true);
@@ -704,7 +704,7 @@ export async function loadModels(
         "three/examples/jsm/loaders/GLTFLoader.js"
       );
       const gltf = await new GLTFLoader()
-        .setPath("/models/metro/train/train1/")
+        .setPath(`${import.meta.env.BASE_URL}models/metro/train/train1/`)
         .loadAsync("train1.glb");
       const root = gltf.scene;
       // 移除自带灯光/相机等非网格节点

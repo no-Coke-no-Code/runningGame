@@ -25,11 +25,12 @@ function applyTheme(mode: ThemeMode): void {
 }
 
 /** 初始化主题：存储 > 系统偏好，只需在应用启动时调用一次 */
-export function initTheme(): void {
+export function initTheme(fixedMode?: ThemeMode): void {
   if (initialized) return;
   initialized = true;
 
-  theme.value = readStored() ?? readSystem();
+  theme.value = fixedMode ?? readStored() ?? readSystem();
+  if (fixedMode) localStorage.setItem(STORAGE_KEY, fixedMode);
   applyTheme(theme.value);
 
   // 监听变化持久化 + 同步 DOM
