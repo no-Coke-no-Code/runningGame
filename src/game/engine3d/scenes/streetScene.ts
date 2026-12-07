@@ -2,11 +2,11 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import wallTex from "@/assets/wall.png";
+import { reportPerfSpike } from "../perfDiagnostics";
 import { addOutline, makeBrickTexture, makeFacadeTexture } from "../textures";
 import {
   emptyMetroState,
   STREET,
-  USE_MERCEDES,
   type MetroState,
   type ModelPool,
   type SceneContext,
@@ -585,16 +585,17 @@ function decorateCrossroadStatic(ctx: SceneContext, g: THREE.Group) {
 /**
  * 路口动态装饰（行人 + 车辆）。行人骨骼克隆较重，单独成一步。
  */
-function decorateCrossroadActors(ctx: SceneContext, g: THREE.Group) {
+function planCrossroadActorBuilds(
+  ctx: SceneContext,
+  g: THREE.Group
+): Array<{ name: string; run: () => void }> {
   const m = ctx.models;
   const st = ctx.street;
   const walkZ = CROSS_ROAD_HALF + CROSS_WALK_W / 2;
   const xMin = STREET.wallX + 4;
   const xMax = CROSS_REACH - 3;
+  const steps: Array<{ name: string; run: () => void }> = [];
 
-  // ---- 3) 行人（带骨骼动画）----
-  // 原来固定「4 象限 × 2 = 8 个/路口」（每块 2 个路口 = 16 次 skeletonClone，
-  // 是补块卡顿的大头）。现在每个路口只随机放 1~2 个，方位随机。
   if (m.peds.length > 0) {
     const pedCount = 1 + Math.floor(Math.random() * 2);
     for (let n = 0; n < pedCount; n++) {
@@ -602,70 +603,68 @@ function decorateCrossroadActors(ctx: SceneContext, g: THREE.Group) {
       const sz = Math.random() < 0.5 ? -1 : 1;
       const src = m.peds[Math.floor(Math.random() * m.peds.length)];
       if (!src) continue;
-      let ped: THREE.Group;
-      try {
-        ped = skeletonClone(src) as THREE.Group;
-      } catch {
-        ped = src.clone(true) as THREE.Group;
-      }
-      ped.position.set(
-        sx * (xMin + Math.random() * (xMax - xMin)),
-        0,
-        sz * (walkZ + (Math.random() - 0.5) * 0.9)
-      );
-      // 行走方向：沿横街（x 轴）来回走 —— 模型默认正面是 +z，
-      // 转 π/2 面朝 +x、转 -π/2 面朝 -x，到端点掉头。
       const dir = Math.random() < 0.5 ? 1 : -1;
-      ped.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      ped.userData.crossWalk = {
-        dir,
-        a: sx > 0 ? xMin : -(xMax - 1),
-        b: sx > 0 ? xMax - 1 : -xMin,
-      } as { dir: number; a: number; b: number };
-      const anims: any[] = (src.userData && src.userData.animations) || [];
-      if (anims.length > 0) {
-        const walk = anims.find((a) => /walk/i.test(a.name));
-        const clip = walk || anims[0];
-        const mixer = new THREE.AnimationMixer(ped);
-        mixer.clipAction(clip).reset().play();
-        mixer.timeScale = 1.8;
-        st.pedMixers.push(mixer);
-      }
-      g.add(ped);
-      st.pedestrians.push(ped);
+      const x = sx * (xMin + Math.random() * (xMax - xMin));
+      const z = sz * (walkZ + (Math.random() - 0.5) * 0.9);
+      steps.push({
+        name: "pedestrian",
+        run: () => {
+          let ped: THREE.Group;
+          try {
+            ped = skeletonClone(src) as THREE.Group;
+          } catch {
+            ped = src.clone(true) as THREE.Group;
+          }
+          ped.position.set(x, 0, z);
+          ped.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          ped.userData.crossWalk = {
+            dir,
+            a: sx > 0 ? xMin : -(xMax - 1),
+            b: sx > 0 ? xMax - 1 : -xMin,
+          } as { dir: number; a: number; b: number };
+          const anims: any[] = (src.userData && src.userData.animations) || [];
+          if (anims.length > 0) {
+            const walk = anims.find((a) => /walk/i.test(a.name));
+            const clip = walk || anims[0];
+            const mixer = new THREE.AnimationMixer(ped);
+            mixer.clipAction(clip).reset().play();
+            mixer.timeScale = 1.8;
+            st.pedMixers.push(mixer);
+          }
+          g.add(ped);
+          st.pedestrians.push(ped);
+        },
+      });
     }
   }
 
-  // ---- 4) 车辆：只走侧车道，且避 ----
-  // 开关关闭时不含精细 Mercedes，只用低模车（减少 draw call / 面数）
-  const carPool = [USE_MERCEDES ? m.mercedes : null, ...m.cars].filter(
-    Boolean
-  ) as THREE.Object3D[];
-  if (carPool.length > 0) {
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        if (Math.random() < 0.35) continue; // 不是每个象限都有
-        const src = carPool[Math.floor(Math.random() * carPool.length)];
-        if (!src) continue;
-        const car = src.clone(true);
-        car.position.set(
-          sx * (xMin + 2 + Math.random() * (xMax - xMin - 6)),
-          CROSS_ROAD_Y,
-          sz * (CROSS_ROAD_HALF - 2.1) // 外侧车道
-        );
-        // 车头沿横街的行车方向（x 轴）
-        car.rotation.y = (sx > 0 ? -1 : 1) * (Math.PI / 2);
-        car.traverse((o) => {
-          const mm = o as THREE.Mesh;
-          if (mm.isMesh) {
-            mm.castShadow = true;
-            mm.receiveShadow = false;
-          }
-        });
-        g.add(car);
-      }
+  const carPool = m.cars;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      if (carPool.length === 0 || Math.random() < 0.35) continue;
+      const src = carPool[Math.floor(Math.random() * carPool.length)];
+      if (!src) continue;
+      const x = sx * (xMin + 2 + Math.random() * (xMax - xMin - 6));
+      const z = sz * (CROSS_ROAD_HALF - 2.1);
+      steps.push({
+        name: "crossroad-car",
+        run: () => {
+          const car = src.clone(true);
+          car.position.set(x, CROSS_ROAD_Y, z);
+          car.rotation.y = (sx > 0 ? -1 : 1) * (Math.PI / 2);
+          car.traverse((o) => {
+            const mm = o as THREE.Mesh;
+            if (mm.isMesh) {
+              mm.castShadow = true;
+              mm.receiveShadow = false;
+            }
+          });
+          g.add(car);
+        },
+      });
     }
   }
+  return steps;
 }
 
 const WALK_STRIP_Z_FAR = -400;
@@ -679,6 +678,18 @@ const WALK_TILE_LEN = 10; // 人道贴图一= 10 世界单位（与offset 滚动
  * （局部 z ∈ [-(块长+12), 12]），缺口按本块的 crossZSlots（块内局部坐标）挖。
  * 条带挂在块容器下，随块一起平移、一起销毁。
  */
+function ownChunkTexture(ctx: SceneContext, texture: THREE.Texture): THREE.Texture {
+  const owned = (ctx.chunkRoot.userData.chunkOwnedTextures ??= []) as THREE.Texture[];
+  owned.push(texture);
+  return texture;
+}
+
+function ownChunkMaterial<T extends THREE.Material>(ctx: SceneContext, material: T): T {
+  const owned = (ctx.chunkRoot.userData.chunkOwnedMaterials ??= []) as THREE.Material[];
+  owned.push(material);
+  return material;
+}
+
 function rebuildWalkStrips(ctx: SceneContext) {
   const st = ctx.street;
   const zFar = -STREET.wallLen - 12;
@@ -1277,8 +1288,12 @@ function clearCityDecor(ctx: SceneContext) {
 }
 
 /** 铺设一段装饰带 [zStart, zEnd)。按 z 分片，避免整条装饰带挤在一帧。 */
-function buildCityDecorSpan(ctx: SceneContext, zStart: number, zEnd: number) {
-  const st = ctx.street;
+function planCityDecorSpan(
+  ctx: SceneContext,
+  zStart: number,
+  zEnd: number
+): Array<{ side: number; z: number }> {
+  const placements: Array<{ side: number; z: number }> = [];
   let z = zStart;
   while (z < zEnd) {
     // 范围内不放人行道装饰（横向道留出通的空地）
@@ -1287,12 +1302,10 @@ function buildCityDecorSpan(ctx: SceneContext, zStart: number, zEnd: number) {
       continue;
     }
     const side = Math.random() < 0.5 ? -1 : 1;
-    const mesh = makeRandomDecor(ctx, side, z);
-    mesh.visible = false; // 由 applySceneMode 控制显示
-    ctx.chunkRoot.add(mesh);
-    st.cityDecor.push(mesh);
+    placements.push({ side, z });
     z += 7 + Math.random() * 3.5;
   }
+  return placements;
 }
 
 // 垂直小巷透：随机间隔地把某段隐藏（露出上的缺口=巷口），
@@ -1650,13 +1663,9 @@ export function makeRandomDecor(
       mesh.add(trunk);
     }
   } else if (PARKED_CARS_ENABLED && r < 0.34) {
-    // 停靠车辆：约半率用 Mercedes 190E（精细模型），否则随机低模车
     // 都无模型时回到程序化 lowrider。位下方通用定位放到人道停车位
     // （当PARKED_CARS_ENABLED = false，本分支不生效，见文件上方常量注释）
-    const useMercedes = !!ctx.models.mercedes && Math.random() < 0.5;
-    const src = useMercedes
-      ? ctx.models.mercedes
-      : ctx.models.cars.length > 0
+    const src = ctx.models.cars.length > 0
       ? ctx.models.cars[Math.floor(Math.random() * ctx.models.cars.length)]
       : null;
     if (
@@ -1675,8 +1684,6 @@ export function makeRandomDecor(
         if (!m.isMesh) return;
         m.castShadow = true;
         m.receiveShadow = false;
-        // Mercedes 自带 PBR 贴图，保持原材质（调亮会污染贴图色相 / 质感）。
-        if (useMercedes) return;
         const mats = Array.isArray(m.material)
           ? (m.material as THREE.MeshStandardMaterial[])
           : [m.material as THREE.MeshStandardMaterial];
@@ -3739,16 +3746,16 @@ export function buildCourtWrap(
     const geo = alongZ
       ? new THREE.BoxGeometry(WRAP_T, wallH, len)
       : new THREE.BoxGeometry(len, wallH, WRAP_T);
-    const tex = srcTex!.clone();
+    const tex = ownChunkTexture(ctx, srcTex!.clone());
     tex.needsUpdate = true;
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     // 沿街墙长度 = wallSegLen 且 repeat.x = 1，据此换算以保持砖纹密度一致
     tex.repeat.x = len / STREET.wallSegLen;
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = ownChunkMaterial(ctx, new THREE.MeshStandardMaterial({
       map: tex,
       roughness: 0.95,
       metalness: 0.05,
-    });
+    }));
     const m = new THREE.Mesh(geo, mat);
     // BoxGeometry 已自带朝向，无需旋转
     m.position.set(cx, wallH / 2, cz);
@@ -3784,15 +3791,15 @@ export function buildCourtWrap(
   const baseRY = SWTex.repeat.y || 1;
   const addPave = (w: number, len: number, cx: number, cz: number) => {
     if (w <= 0.05 || len <= 0.05) return;
-    const tex = SWTex.clone();
+    const tex = ownChunkTexture(ctx, SWTex.clone());
     tex.needsUpdate = true;
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set((w / SW_W) * baseRX, (len / SW_L) * baseRY);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = ownChunkMaterial(ctx, new THREE.MeshStandardMaterial({
       map: tex,
       roughness: 0.95,
       metalness: 0,
-    });
+    }));
     const m = new THREE.Mesh(new THREE.PlaneGeometry(w, len), mat);
     m.rotation.x = -Math.PI / 2;
     m.position.set(cx, 0.04, cz); // 略高于人行道(0.035)，避免共
@@ -4206,7 +4213,10 @@ const CHUNK_BUILD_BUDGET_MS = 2;
  * 预生成提前量（米）：当最前块距边界还差这么多时就提前分帧生成下一块，
  * 而不是等到切换瞬间才生成 —— 把一次性的大卡顿摊到正常行进的几十帧里。
  */
-const CHUNK_PREGEN_MARGIN = 100;
+// 街景包含不少 clone / 几何创建步骤，低端设备上可能需要多个渲染帧才能建完。
+// 提前到约 160m 开始预生成，让新块在进入可见区域前尽量完成，避免玩家看到
+// 随机建筑和装饰逐件“长出来”。
+const CHUNK_PREGEN_MARGIN = 160;
 
 /** 街头场景对象：持有街头专属状态，并封装构建 / 滚动 / 显隐 */
 export class StreetScene implements SceneContext {
@@ -4323,6 +4333,9 @@ export class StreetScene implements SceneContext {
     const root = new THREE.Group();
     root.position.z = z0;
     root.name = `streetChunk@${z0.toFixed(0)}`;
+    // 构建期间先隐藏整块，避免每一帧都看到部分生成的随机场景。
+    // finishChunk 会在所有构建步骤完成后一次性按当前场景模式显示。
+    root.visible = false;
     this.chunkRoot = root;
     this.scene.add(root);
     this.resetChunkState();
@@ -4405,12 +4418,21 @@ export class StreetScene implements SceneContext {
               if (g) decorateCrossroadStatic(this, g);
             },
           });
-          added.push({
-            name: `crossroad@${c.toFixed(0)}:actors`,
+          const actorPlan = {
+            name: `crossroad@${c.toFixed(0)}:actors:plan`,
             run: () => {
-              if (g) decorateCrossroadActors(this, g);
+              if (!g) return;
+              const actorTasks = planCrossroadActorBuilds(this, g).map(
+                (task, actorIndex) => ({
+                  name: `crossroad@${c.toFixed(0)}:${task.name}@${actorIndex}`,
+                  run: task.run,
+                })
+              );
+              const insertAt = steps.indexOf(actorPlan) + 1;
+              steps.splice(insertAt, 0, ...actorTasks);
             },
-          });
+          };
+          added.push(actorPlan);
         }
         added.push({
           name: "crossroadFinalize",
@@ -4448,12 +4470,32 @@ export class StreetScene implements SceneContext {
     step("clearCityDecor", () => clearCityDecor(this));
     // 装饰带切成 6 段（原来 3 段）：每段 ~5~35 米，槽位更少，
     // 单步里的装饰/行人 clone 更少，配合 2ms 预算更平滑。
-    step("cityDecorSpan@-130", () => buildCityDecorSpan(this, -130, -95));
-    step("cityDecorSpan@-95", () => buildCityDecorSpan(this, -95, -60));
-    step("cityDecorSpan@-60", () => buildCityDecorSpan(this, -60, -30));
-    step("cityDecorSpan@-30", () => buildCityDecorSpan(this, -30, 0));
-    step("cityDecorSpan@0", () => buildCityDecorSpan(this, 0, 10));
-    step("cityDecorSpan@10", () => buildCityDecorSpan(this, 10, 20));
+    const addCityDecorSpanSteps = (name: string, zStart: number, zEnd: number) => {
+      const expansion = {
+        name: `${name}:plan`,
+        run: () => {
+          const insertAt = steps.indexOf(expansion) + 1;
+          const placements = planCityDecorSpan(this, zStart, zEnd);
+          const decorSteps = placements.map((placement, index) => ({
+            name: `${name}@${index}`,
+            run: () => {
+              const mesh = makeRandomDecor(this, placement.side, placement.z);
+              mesh.visible = false;
+              this.chunkRoot.add(mesh);
+              this.st.cityDecor.push(mesh);
+            },
+          }));
+          steps.splice(insertAt, 0, ...decorSteps);
+        },
+      };
+      steps.push(expansion);
+    };
+    addCityDecorSpanSteps("cityDecorSpan@-130", -130, -95);
+    addCityDecorSpanSteps("cityDecorSpan@-95", -95, -60);
+    addCityDecorSpanSteps("cityDecorSpan@-60", -60, -30);
+    addCityDecorSpanSteps("cityDecorSpan@-30", -30, 0);
+    addCityDecorSpanSteps("cityDecorSpan@0", 0, 10);
+    addCityDecorSpanSteps("cityDecorSpan@10", 10, 20);
     step("buildStreetLights", () => buildStreetLights(this));
 
     return { root, pedStart, mixStart, steps, index: 0 };
@@ -4480,13 +4522,21 @@ export class StreetScene implements SceneContext {
     const t = this.beginChunk(z0);
     while (t.index < t.steps.length) {
       const s = t.steps[t.index++];
+      const stepStart = performance.now();
       try {
         s.run();
       } catch (e) {
         console.error(`[street] ${s.name} failed:`, e);
       }
+      reportPerfSpike(
+        `street build ${s.name}`,
+        performance.now() - stepStart,
+        4
+      );
     }
+    const finishStart = performance.now();
     this.finishChunk(t);
+    reportPerfSpike("street build finish", performance.now() - finishStart, 4);
   }
 
   /** 入队一块，交给每帧 2ms 预算的分帧循环构建（滚动补块用，避免边界卡顿）。 */
@@ -4502,15 +4552,27 @@ export class StreetScene implements SceneContext {
       const t = this.pendingBuilds[0];
       while (t.index < t.steps.length) {
         const s = t.steps[t.index++];
+        const stepStart = performance.now();
         try {
           s.run();
         } catch (e) {
           console.error(`[street] ${s.name} failed:`, e);
         }
+        reportPerfSpike(
+          `street build ${s.name}`,
+          performance.now() - stepStart,
+          4
+        );
         if (performance.now() >= deadline) break;
       }
       if (t.index >= t.steps.length) {
+        const finishStart = performance.now();
         this.finishChunk(t);
+        reportPerfSpike(
+          "street build finish",
+          performance.now() - finishStart,
+          4
+        );
         this.pendingBuilds.shift();
       }
     }
@@ -4537,6 +4599,20 @@ export class StreetScene implements SceneContext {
 
   /** 销毁一块：停动画、从全局数组剔除、从场景移除（几何由 Stage 4 统一释放） */
   private disposeChunk(c: StreetChunk): void {
+    const ownedTextures = c.root.userData.chunkOwnedTextures as
+      | THREE.Texture[]
+      | undefined;
+    for (const texture of ownedTextures ?? []) texture.dispose();
+    delete c.root.userData.chunkOwnedTextures;
+    const ownedMaterials = c.root.userData.chunkOwnedMaterials as
+      | THREE.Material[]
+      | undefined;
+    for (const material of ownedMaterials ?? []) material.dispose();
+    delete c.root.userData.chunkOwnedMaterials;
+    reportPerfSpike("street chunk dispose", 0, 0, {
+      texturesDisposed: ownedTextures?.length ?? 0,
+      materialsDisposed: ownedMaterials?.length ?? 0,
+    });
     for (const m of c.mixers) {
       m.stopAllAction();
       const i = this.st.pedMixers.indexOf(m);

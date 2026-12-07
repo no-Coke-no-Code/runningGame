@@ -5,6 +5,7 @@
 // ============================================================
 import * as THREE from "three";
 import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { PERF_DIAGNOSTICS_ENABLED, reportPerfSpike } from "./perfDiagnostics";
 
 // 程序化 Canvas 纹理与描边工具（抽到独立模块，保持本文件聚焦游戏逻辑）
 import {
@@ -20,7 +21,6 @@ import {
 import { MetroScene } from "./scenes/metroScene";
 import { StreetScene } from "./scenes/streetScene";
 import {
-  USE_MERCEDES,
   type MetroState,
   type SceneDeps,
   type StreetState,
@@ -148,8 +148,7 @@ export class ThreeRunner {
 
   // ==================== 街头装饰与预加载模型池 ====================
   private carModels: THREE.Object3D[] = []; // 预加载的车辆模型集合（clone 随机复用）
-  private mercedesModel: THREE.Object3D | null = null; // Mercedes 190E（人行道随机停靠）
-  private carEnvMap: THREE.Texture | null = null; // Mercedes 车漆用的环境反射贴图（IBL，懒加载）
+  private carEnvMap: THREE.Texture | null = null; // Car environment reflection map (lazy-loaded)
   private bmxModel: THREE.Object3D | null = null; // 预加载的 BMX 模型（独立缩放，尺寸小）
   private palmModel: THREE.Object3D | null = null; // 预加载的棕榈树模型
   private streetLightModel: THREE.Object3D | null = null; // 预加载的路灯模型
@@ -309,7 +308,6 @@ export class ThreeRunner {
       models: () => ({
         buildings: this.buildingModels,
         cars: this.carModels,
-        mercedes: this.mercedesModel,
         peds: this.pedModels,
         barriers: this.barrierModels,
         palm: this.palmModel,
@@ -456,9 +454,7 @@ export class ThreeRunner {
     // 低模车材质升级（Phong 纯色 → 带环境反射的 PBR）：必须在 clone 之前做，
     // 材质是共享的，之后克隆出来的车会直接使用升级后的材质。
     this.polishLowPolyCars(this.carModels);
-    this.mercedesModel = result.mercedesModel;
     // 该车走「镜面高光」工作流，必须补环境反射，否则车漆塌成近黑色（见方法注释）
-    if (this.mercedesModel) this.applyCarEnvMap(this.mercedesModel);
     this.buildingModels = result.buildingModels;
     this.pedModels = result.pedModels;
     this.barrierModels = result.barrierModels;
@@ -499,7 +495,6 @@ export class ThreeRunner {
       ...this.carModels,
       ...this.barrierModels,
       ...this.pedModels,
-      this.mercedesModel,
       this.bmxModel,
       this.palmModel,
       this.streetLightModel,
@@ -569,9 +564,7 @@ export class ThreeRunner {
   }
 
   /**
-   * 给精细车辆模型（Mercedes 190E）套用环境反射 + 金属漆参数。
    *
-   * 背景：w201.glb 用的是「镜面高光」工作流——所有材质 metalness=0，走
    * KHR_materials_specular，车漆 albedo 只是平均 RGB(47,47,47) 的暗基底，
    * 车身那层银色金属质感**完全来自对环境（天空/地面/周围）的镜面反射**。
    * 本场景没有任何 environment（只有环境光 + 方向光），镜面反射无内容可反射，
@@ -585,72 +578,6 @@ export class ThreeRunner {
    * 材质在 clone 之间共享，设置一次即对全部实例生效；其它物体材质不动，
    * 以免破坏街头既有的卡通美术风格。
    */
-  /** 懒加载车辆环境反射贴图（Mercedes 与低模车共用同一套） */
-  private ensureCarEnvMap(): THREE.Texture {
-    if (!this.carEnvMap) {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      const envScene = this.buildCarEnvScene();
-      this.carEnvMap = pmrem.fromScene(envScene, 0.02).texture;
-      pmrem.dispose();
-      envScene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.geometry?.dispose();
-          (m.material as THREE.Material | undefined)?.dispose?.();
-        }
-      });
-    }
-    return this.carEnvMap;
-  }
-
-  private applyCarEnvMap(root: THREE.Object3D) {
-    const env = this.ensureCarEnvMap();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const seen = new Set<THREE.Material>();
-    root.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh || !m.material) return;
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (!mat || seen.has(mat)) continue;
-        seen.add(mat);
-        const pbr = mat as THREE.MeshStandardMaterial;
-        if (!("envMap" in pbr)) continue; // 仅 PBR 材质支持环境反射
-        const name = (pbr.name || "").toLowerCase();
-        pbr.envMap = env;
-        if (/paint/.test(name)) {
-          // 车漆 → 金属银漆近似（原始 albedo 过暗，提亮后作为金属反射率 F0）
-          pbr.envMapIntensity = 3.5;
-          if (typeof pbr.roughness === "number")
-            pbr.roughness = Math.min(pbr.roughness, 0.08);
-          pbr.metalness = 0.9;
-          if (!pbr.userData.__carPaintLifted) {
-            pbr.color.multiplyScalar(3);
-            pbr.userData.__carPaintLifted = true;
-          }
-        } else if (/chrome|rim|mirror|badge|glass/.test(name)) {
-          // 镀铬件/轮毂/镜面/玻璃：强反射
-          pbr.envMapIntensity = 1.4;
-          if (typeof pbr.roughness === "number")
-            pbr.roughness = Math.min(pbr.roughness, 0.18);
-        } else {
-          // 轮胎/内饰等：只补一点环境光，避免整体发亮失真
-          pbr.envMapIntensity = 0.6;
-        }
-        // 各向异性过滤：斜视角度看车身时，车牌/徽标/木纹等贴图不再糊成一团
-        for (const key of Object.keys(pbr)) {
-          if (key === "envMap") continue; // PMREM 环境贴图不参与各向异性
-          const tex = (pbr as any)[key] as THREE.Texture | undefined;
-          if (!tex || !tex.isTexture) continue;
-          if (tex.anisotropy === maxAniso) continue;
-          tex.anisotropy = maxAniso;
-          tex.needsUpdate = true;
-        }
-        pbr.needsUpdate = true;
-      }
-    });
-  }
-
   /**
    * 低模车（OBJ + MTL）质感提升。
    *
@@ -660,9 +587,26 @@ export class ThreeRunner {
    *
    * 做法：统一换成 MeshStandardMaterial（保留原色与材质名），按材质名区分
    * 车漆 / 车窗 / 前灯 / 尾灯 / 轮胎轮毂，各给一套金属度-粗糙度，并套上与
-   * Mercedes 相同的环境反射；前后灯补自发光，左侧车道迎面停的车灯就会亮起来。
    * 材质在 clone 之间共享，处理一次即对所有实例生效。
    */
+  /** Create the shared environment map used to give low-poly cars reflective materials. */
+  private ensureCarEnvMap(): THREE.Texture {
+    if (!this.carEnvMap) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = this.buildCarEnvScene();
+      this.carEnvMap = pmrem.fromScene(envScene, 0.02).texture;
+      pmrem.dispose();
+      envScene.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry?.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const material of materials) material?.dispose();
+      });
+    }
+    return this.carEnvMap;
+  }
+
   private polishLowPolyCars(models: THREE.Object3D[]) {
     if (models.length === 0) return;
     const env = this.ensureCarEnvMap();
@@ -1156,9 +1100,7 @@ export class ThreeRunner {
 
   /** 该类障碍当前是否已有真实模型可用（否则 makeObstacle 会退化成程序化几何） */
   private hasObstacleModel(kind: Obstacle["kind"]): boolean {
-    if (kind === "car") {
-      return this.carModels.length > 0 || !!this.mercedesModel;
-    }
+    if (kind === "car") return this.carModels.length > 0;
     return this.barrierModels.length > 0;
   }
 
@@ -1168,16 +1110,12 @@ export class ThreeRunner {
     // loadModels 会调用 refreshFallbackProps() 把这些换回真实模型。
     group.userData.fallbackMesh = !this.hasObstacleModel(kind);
     const ink = this.theme.ink;
-    // 停/坏在赛道上的车辆：复用已加载的车辆模型（精细 Mercedes 概率更高，其余随机低模车）。
     // 车比路障长得多：判定半长单独给（halfZ），否则用路障的 1.0 窗口会在车头刚贴到
     // 人物时还没判定、等人跑到车身中间才触发，视觉上就是"穿过车头"。
     if (kind === "car") {
-      const src =
-        USE_MERCEDES && this.mercedesModel && Math.random() < 0.35
-          ? this.mercedesModel
-          : this.carModels.length > 0
-          ? this.carModels[Math.floor(Math.random() * this.carModels.length)]
-          : null;
+      const src = this.carModels.length > 0
+        ? this.carModels[Math.floor(Math.random() * this.carModels.length)]
+        : null;
       if (src) {
         const car = src.clone(true);
         car.traverse((o) => {
@@ -1618,10 +1556,33 @@ export class ThreeRunner {
 
   private loop = () => {
     if (!this.alive) return;
+    const frameStart = PERF_DIAGNOSTICS_ENABLED ? performance.now() : 0;
     const dt = Math.min(this.clock.getDelta(), 0.05);
     if (this.playing) {
+      const updateStart = PERF_DIAGNOSTICS_ENABLED ? performance.now() : 0;
       this.update(dt);
+      const updateMs = PERF_DIAGNOSTICS_ENABLED
+        ? performance.now() - updateStart
+        : 0;
+      const renderStart = PERF_DIAGNOSTICS_ENABLED ? performance.now() : 0;
       this.renderer.render(this.scene, this.camera);
+      const renderMs = PERF_DIAGNOSTICS_ENABLED
+        ? performance.now() - renderStart
+        : 0;
+      const frameMs = performance.now() - frameStart;
+      const renderStats = {
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+      };
+      reportPerfSpike("game frame", frameMs, 18, {
+        updateMs: Number(updateMs.toFixed(2)),
+        renderMs: Number(renderMs.toFixed(2)),
+        ...renderStats,
+      });
+      reportPerfSpike("game update", updateMs, 8);
+      reportPerfSpike("renderer.render", renderMs, 12, renderStats);
     }
     this.raf = requestAnimationFrame(this.loop);
   };
@@ -1793,7 +1754,11 @@ export class ThreeRunner {
     if (this.spawnAcc >= this.nextGap) {
       this.spawnAcc = 0;
       this.nextGap = 16 + Math.random() * 12;
+      const spawnStart = PERF_DIAGNOSTICS_ENABLED ? performance.now() : 0;
       this.spawnWave();
+      if (PERF_DIAGNOSTICS_ENABLED) {
+        reportPerfSpike("spawnWave", performance.now() - spawnStart, 2);
+      }
     }
     // 道具低频独立生成（与障碍节奏解耦，避免过密）
     // 关键：只要当前有任意道具在生效（10 秒窗口内），就不再刷出新道具

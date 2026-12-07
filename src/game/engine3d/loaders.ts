@@ -10,7 +10,6 @@ import {
   applyGraffitiToWall,
   makeSeamlessTexture,
 } from "./textures";
-import { USE_MERCEDES } from "./scenes/types";
 
 /**
  * 加载用户提供的墙面贴图并生成「一段」墙的纹理：会把砖纹重绘到指定尺寸的小 canvas，
@@ -130,8 +129,6 @@ export function loadMetroWallTexture(): THREE.Texture {
 /** 模型加载结果（模型池） */
 export interface LoadResult {
   carModels: THREE.Object3D[];
-  /** Mercedes-Benz 190E（mercedes/source/w201.glb；单独存放，供人行道随机停靠使用） */
-  mercedesModel: THREE.Object3D | null;
   buildingModels: THREE.Object3D[];
   pedModels: THREE.Object3D[];
   barrierModels: THREE.Object3D[];
@@ -231,7 +228,6 @@ export async function loadModels(
 ): Promise<LoadResult> {
   const result: LoadResult = {
     carModels: [],
-    mercedesModel: null,
     buildingModels: [],
     pedModels: [],
     barrierModels: [],
@@ -310,15 +306,6 @@ export async function loadModels(
         mtl: "taxi.mtl",
         targetLen: 4.4,
         kind: "car" as const,
-      },
-      {
-        // Mercedes-Benz 190E 1988（用户提供的精细模型，GLB 内嵌全部贴图）
-        folder: "models/street/vehicles/mercedes/source",
-        obj: "",
-        mtl: "",
-        glb: "w201.glb",
-        targetLen: 4.5,
-        kind: "mercedes" as const,
       },
       {
         folder: "models/street/vehicles/bmx",
@@ -480,7 +467,7 @@ export async function loadModels(
         targetLen: 28, // 篮球场沿马路方向(z)长度基准；高度在 buildBuildings 中压到围墙高
         kind: "basketball" as const,
       },
-    ].filter((d) => USE_MERCEDES || d.kind !== "mercedes"); // 关闭开关时跳过 w201.glb 的加载
+    ];
     const loadOne = async (d: (typeof defs)[number]) => {
       const base = `${import.meta.env.BASE_URL}${d.folder}/`;
       let obj: THREE.Object3D;
@@ -642,7 +629,6 @@ export async function loadModels(
           onBasketballLoaded(res.value);
           result.basketballModel = res.value;
         } else if (kind === "building") result.buildingModels.push(res.value);
-        else if (kind === "mercedes") result.mercedesModel = res.value;
         else if (kind === "manhole") result.manholeModel = res.value;
         else if (kind === "dumpster") result.dumpsterModel = res.value;
         else if (kind === "trashbag") result.trashBagModel = res.value;

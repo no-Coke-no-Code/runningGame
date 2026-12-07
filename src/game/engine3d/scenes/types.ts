@@ -1,22 +1,6 @@
 import * as THREE from "three";
 
-/**
- * 是否启用精细的 Mercedes 190E 模型（w201.glb）。
- * 关闭后：路口停靠车 / 赛道障碍车均改用低模车，且跳过 w201.glb 的加载，
- * 可减少 draw call、三角面数与内存占用（对 GPU 受限设备提升明显）。
- * 想恢复时把这里改回 true 即可，其余代码无需改动。
- */
-export const USE_MERCEDES = false;
 
-/**
- * 场景构建/滚动的共享上下文。
- *
- * 设计约定（为后续「方案 B：面向对象重构」预留）：
- *   · 顶层字段 = 场景无关的共享依赖（scene / theme / 工具函数 / 模型资源池）；
- *   · `street` / `metro` 命名空间 = 各场景【专属】的状态字段；
- *   · 迁移到 OOP 时，`ctx.street` / `ctx.metro` 可整块搬进对应 Scene 子类的 `this`，
- *     无需逐个字段挑拣。
- */
 export interface SceneContext {
   /** 主场景（所有物体挂载于此） */
   scene: THREE.Scene;
@@ -83,8 +67,6 @@ export type LoadWallTexture = (
 export interface ModelPool {
   buildings: THREE.Object3D[];
   cars: THREE.Object3D[];
-  /** Mercedes-Benz 190E（mercedes/source/w201.glb，自带 PBR 贴图；人行道停车位随机出现） */
-  mercedes: THREE.Object3D | null;
   peds: THREE.Object3D[];
   barriers: THREE.Object3D[];
   palm: THREE.Object3D | null;
