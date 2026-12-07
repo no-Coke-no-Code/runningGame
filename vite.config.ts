@@ -10,11 +10,23 @@ export default defineConfig({
     },
   },
   build: {
+    // Three.js core is 560 kB minified but about 144 kB over gzip; keep a
+    // separate engine chunk and set the warning threshold for that payload.
+    chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
-        manualChunks: {
-          // 图表库独立分包，利于浏览器缓存
-          echarts: ['echarts'],
+        manualChunks(id) {
+          if (!id.includes('/node_modules/')) return;
+
+          // Keep the 3D chart extension separate from ECharts core. The dashboard
+          // route is lazy-loaded, so neither chunk is needed on the landing page.
+          if (id.includes('/node_modules/echarts-gl/')) return 'echarts-gl';
+          if (id.includes('/node_modules/echarts/')) return 'echarts';
+          if (id.includes('/node_modules/three/examples/')) return 'three-extras';
+          if (id.includes('/node_modules/three/')) return 'three';
+          if (id.includes('/node_modules/element-plus/')) return 'element-plus';
+          if (id.includes('/node_modules/@element-plus/icons-vue/'))
+            return 'element-plus-icons';
         },
       },
     },
