@@ -24,9 +24,11 @@ export default defineConfig({
           if (id.includes('/node_modules/echarts/')) return 'echarts';
           if (id.includes('/node_modules/three/examples/')) return 'three-extras';
           if (id.includes('/node_modules/three/')) return 'three';
-          if (id.includes('/node_modules/element-plus/')) return 'element-plus';
+          // Element Plus and its icon package have initialization dependencies;
+          // keep them together to avoid cross-chunk temporal-dead-zone errors.
           if (id.includes('/node_modules/@element-plus/icons-vue/'))
-            return 'element-plus-icons';
+            return 'element-plus';
+          if (id.includes('/node_modules/element-plus/')) return 'element-plus';
         },
       },
     },
